@@ -670,8 +670,7 @@ export default function Simulador() {
                 <ul className="space-y-1.5">
                   {promosMostrar.map((p, i) => (
                     <li key={i} className="text-[11px] leading-snug text-gray-200">
-                      <span className="font-semibold text-white">{p.emp}</span> — {p.descricao}
-                      {p.data_fim && <span className="text-[#00bcbc] whitespace-nowrap"> · válida até {p.data_fim.split('-').reverse().join('/')}</span>}
+                      <span className="font-semibold text-white">{p.emp}</span> — {p.prazo ? `até ${p.prazo}x sem juros` : 'condições promocionais'}
                     </li>
                   ))}
                 </ul>
