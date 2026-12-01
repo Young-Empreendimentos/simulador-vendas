@@ -658,7 +658,7 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
       if (comFormaResto === 'data') {
         if (comDataUnica) itens.push({ iso: comDataUnica, data_str: brDate(comDataUnica), valor: saldo })
       } else {
-        const n = Math.max(0, Math.floor(Number(comParcelas) || 0))
+        const n = Math.min(Math.max(0, Math.floor(Number(comParcelas) || 0)), 10) // teto 10x (comissão nunca em 30x)
         if (n > 0 && comPrimVenc) {
           const parc = round2(saldo / n)
           for (let i = 0; i < n; i++) {
@@ -984,7 +984,7 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
                       </div>
                       {comFormaResto === 'parcelado' ? (
                         <div className="grid grid-cols-2 gap-3">
-                          <div><label className={label}>Nº de parcelas</label><input className={campo} type="number" min="1" value={comParcelas} onChange={(e) => setComParcelas(e.target.value)} placeholder="ex: 3" /></div>
+                          <div><label className={label}>Nº de parcelas <span className="text-gray-500 font-normal">(máx. 10x)</span></label><input className={campo} type="number" min="1" max="10" value={comParcelas} onChange={(e) => setComParcelas((parseInt(e.target.value) || 0) > 10 ? '10' : e.target.value)} placeholder="ex: 3" /></div>
                           <div><label className={label}>1ª parcela</label><input className={campo} type="date" min={hojeISO()} value={comPrimVenc} onChange={(e) => setComPrimVenc(e.target.value)} /></div>
                         </div>
                       ) : (
