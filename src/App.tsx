@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { useAuth, PODE_GERENCIAR } from './auth'
 import { comercialDb } from './lib/supabase'
-import Simulador from './Simulador'
+import SimuladorVP from './SimuladorVP'
 import AdminUsuarios from './AdminUsuarios'
 
 function Centro({ children }: { children: ReactNode }) {
@@ -103,7 +103,7 @@ function AppShell() {
         </div>
       </header>
       <main className="p-4">
-        {view === 'admin' && gerente ? <AdminUsuarios onPendentes={setPendentes} /> : <Simulador />}
+        {view === 'admin' && gerente ? <AdminUsuarios onPendentes={setPendentes} /> : <SimuladorVP />}
       </main>
     </div>
   )

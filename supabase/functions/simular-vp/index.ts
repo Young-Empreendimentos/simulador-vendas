@@ -18,7 +18,7 @@ function norm(s: unknown): string {
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-type Reforco = { mes: number; valor: number };
+type Reforco = { mes: number; valor: number; data_str?: string };
 // VP de um fluxo: entrada hoje (t=0) + n parcelas mensais iguais + reforços, descontados à taxa i ao mês.
 function vpFluxo(entrada: number, parcela: number, n: number, i: number, reforcos: Reforco[]): number {
   let vp = entrada;
@@ -90,32 +90,42 @@ Deno.serve(async (req: Request) => {
   const preco = parseFloat(String(precoRow.preco_convencional));
   if (!(preco > 0)) return j({ erro: "PRECO_INVALIDO", mensagem: "Preço do lote inválido (<= 0)." }, 409);
 
-  // 3) Parâmetros da proposta.
-  const entrada = Math.max(0, parseFloat(String(raw.entrada || 0)));
-  const prazo = Math.max(0, Math.round(parseFloat(String(raw.prazo_meses || raw.prazo || 0))));
-  const desconto = Math.max(0, parseFloat(String(raw.desconto || 0)));
-  const reforcos: Reforco[] = (Array.isArray(raw.reforcos) ? raw.reforcos as Array<Record<string, unknown>> : [])
-    .map((r) => ({ mes: Math.round(parseFloat(String(r.mes || 0))), valor: Math.max(0, parseFloat(String(r.valor || 0))) }))
+  // 3) Parâmetros da proposta. À VISTA = o cliente paga o preço final inteiro hoje (sem prazo, parcelas ou reforços).
+  const avista = raw.avista === true || raw.avista === "true";
+  const entradaInformada = Math.max(0, parseFloat(String(raw.entrada || 0)) || 0);
+  const prazo = avista ? 0 : Math.max(0, Math.round(parseFloat(String(raw.prazo_meses || raw.prazo || 0)) || 0));
+  // Desconto em R$ (interno) OU em % do preço (externo: degraus da tabela de comissão do corretor).
+  const descontoPct = Math.max(0, parseFloat(String(raw.desconto_pct || 0)) || 0);
+  const descontoRS = Math.max(0, parseFloat(String(raw.desconto || 0)) || 0);
+  const desconto = descontoRS > 0 ? descontoRS : (preco * descontoPct) / 100;
+  const reforcos: Reforco[] = avista ? [] : (Array.isArray(raw.reforcos) ? raw.reforcos as Array<Record<string, unknown>> : [])
+    .map((r) => {
+      const o: Reforco = { mes: Math.round(parseFloat(String(r.mes || 0)) || 0), valor: Math.max(0, parseFloat(String(r.valor || 0)) || 0) };
+      const ds = typeof r.data_str === "string" ? r.data_str.slice(0, 10) : "";
+      if (ds) o.data_str = ds;
+      return o;
+    })
     .filter((r) => r.mes >= 1 && r.mes <= prazoMax && r.valor > 0);
 
-  if (!(prazo >= 1)) return j({ erro: "PRAZO", mensagem: "Informe o prazo (nº de parcelas)." }, 400);
-  if (prazo > prazoMax) return j({ erro: "PRAZO_MAXIMO", mensagem: `Prazo máximo é ${prazoMax}x.` }, 409);
-
-  // Entrada mínima: padrão = entrada mínima % (nunca menos que R$ 500). Modo opcional "entrada reduzida"
-  // (R$ 500 para a Young + comissão do corretor parcelada) libera a entrada até R$ 500.
-  const ABS_MIN = 500;
-  const entradaMinPadrao = Math.max((entMinPct / 100) * preco, ABS_MIN);
-  const entradaReduzida = raw.permite_entrada_baixa === true || raw.permite_entrada_baixa === "true";
-  const minEntrada = entradaReduzida ? ABS_MIN : entradaMinPadrao;
-  if (entrada < minEntrada) {
-    return j({ erro: "ENTRADA_MINIMA", mensagem: entradaReduzida
-      ? "Entrada mínima é R$ 500."
-      : `Entrada mínima é ${entMinPct}% (R$ ${entradaMinPadrao.toFixed(2)}). Ative o modo entrada reduzida para aceitar R$ 500.` }, 409);
+  if (!avista) {
+    if (!(prazo >= 1)) return j({ erro: "PRAZO", mensagem: "Informe o prazo (nº de parcelas)." }, 400);
+    if (prazo > prazoMax) return j({ erro: "PRAZO_MAXIMO", mensagem: `Prazo máximo é ${prazoMax}x.` }, 409);
   }
 
-  const precoLiq = Math.max(0, preco - desconto);
+  // Entrada: o PISO do VP é a ÚNICA trava de "pode fechar". A entrada só tem um piso absoluto
+  // do Young (R$ 500). Entrada ABAIXO de entrada_minima_pct (10%) é AUTORIZADA (a venda fecha),
+  // mas NÃO gera bônus pro consultor interno (ver temBonus adiante). Decisão Elen 2026-12-01.
+  const ABS_MIN = 500;
+  const precoLiq = Math.max(0, preco - desconto);          // preço da condição final (lote já com o desconto)
+  const entrada = avista ? precoLiq : entradaInformada;    // à vista: paga o preço final inteiro hoje
+  if (!avista && entrada < ABS_MIN) {
+    return j({ erro: "ENTRADA_MINIMA", mensagem: `Entrada mínima é R$ ${ABS_MIN}.` }, 409);
+  }
+  const entradaMinBonus = (entMinPct / 100) * preco;   // 10% do preço = limiar pro bônus
+  const entradaAtingeBonus = entrada >= entradaMinBonus - 0.5;
+
   const totalReforcos = reforcos.reduce((s, r) => s + r.valor, 0);
-  if (entrada + totalReforcos > precoLiq) return j({ erro: "ENTRADA_ALTA", mensagem: "Entrada + reforços não podem passar do preço." }, 409);
+  if (entrada + totalReforcos > precoLiq + 0.005) return j({ erro: "ENTRADA_ALTA", mensagem: "Entrada + reforços não podem passar do preço." }, 409);
 
   // Registro (ITBI + cartório): À PARTE do VP (não é receita da Young), mas FINANCIADO junto — entra na parcela do cliente.
   const itbiPct = alvo === "montecarlo" ? 0.03 : 0.02;
@@ -143,26 +153,44 @@ Deno.serve(async (req: Request) => {
   const excedente = vpProposta - vpPiso;
   const faixa = (vpAvista - vpPiso) || 1;
   const score = Math.max(0, Math.min(1, (vpProposta - vpPiso) / faixa));
-  const gateOk = vpProposta >= vpPiso - 0.5;
-  const bonus = gateOk ? Math.max(0, excedente) * (bonusPct / 100) : 0;
+  const gateOk = vpProposta >= vpPiso - 0.5;                       // PISO é a única trava de pode_fechar
+  const temBonus = gateOk && entradaAtingeBonus;                   // bônus só com piso ok E entrada >= 10% (Elen 2026-12-01)
+  const bonus = temBonus ? Math.max(0, excedente) * (bonusPct / 100) : 0;
+  // Desconto máximo que mantém o VP >= piso (pra tela limitar o campo de desconto; só desconta enquanto fecha).
+  let descontoMax = 0;
+  if (avista) {
+    descontoMax = Math.max(0, preco - vpPiso);                       // à vista: VP = preço − desconto
+  } else {
+    let fatorPV = 0; for (let t = 1; t <= prazo; t++) fatorPV += 1 / Math.pow(1 + i, t);
+    const vpPropSemDesc = vpProposta + (desconto * fatorPV) / prazo; // VP se o desconto fosse 0
+    descontoMax = fatorPV > 0 ? ((vpPropSemDesc - vpPiso) * prazo) / fatorPV : 0;
+    descontoMax = Math.max(0, Math.min(descontoMax, Math.max(0, preco - entrada - totalReforcos)));
+  }
+  const totalCliente = precoLiq + registro;                          // sem juros: tudo que o cliente paga (lote + registro)
 
   const r2 = (x: number) => Number(x.toFixed(2));
 
-  // Externo (corretor): só o subconjunto SEGURO — sem juro interno, piso, excedente, bônus ou custo.
+  // Externo (corretor): só o subconjunto SEGURO — sem juro interno, piso, excedente, bônus, custo ou desconto máximo.
+  // "pode_fechar" vai só como sim/não (nenhum número do VP sai daqui).
   if (papel === "externo") {
     return j({
       sucesso: true,
+      vp_ativo: !!cfg.vp_ativo,
+      avista,
       empreendimento: precoRow.empreendimento,
       num_lote,
       preco_convencional: r2(preco),
       desconto: r2(desconto),
+      preco_final: r2(precoLiq),
       entrada: r2(entrada),
-      entrada_reduzida: entradaReduzida,
       prazo_meses: prazo,
       parcela_mensal: r2(parcela),
+      total_reforcos: r2(totalReforcos),
       reforcos,
       registro: { itbi: r2(itbi), itbi_percentual: itbiPct * 100, cartorio, total: r2(registro) },
-      // A comissão do corretor (tabela prazo × desconto) é calculada no módulo do corretor (etapa própria).
+      total: r2(totalCliente),
+      pode_fechar: gateOk,
+      // A comissão do corretor (tabela prazo × desconto) é calculada na simular-vp-externo, sobre preco_final.
     });
   }
 
@@ -173,10 +201,15 @@ Deno.serve(async (req: Request) => {
     empreendimento: precoRow.empreendimento,
     num_lote,
     papel,
+    avista,
     preco_convencional: r2(preco),
     desconto: r2(desconto),
+    preco_final: r2(precoLiq),
+    total: r2(totalCliente),
     entrada: r2(entrada),
-    entrada_reduzida: entradaReduzida,
+    entrada_atinge_bonus: entradaAtingeBonus,   // entrada >= 10%? (abaixo disso fecha, mas sem bônus)
+    entrada_minima_bonus: r2(entradaMinBonus),  // valor dos 10% (limiar do bônus)
+    desconto_maximo: r2(descontoMax),           // teto do desconto que ainda mantém VP >= piso
     prazo_meses: prazo,
     parcela_mensal: r2(parcela),       // o que o cliente paga: lote + ITBI + cartório
     parcela_lote: r2(parcelaLote),     // só o lote (base do VP), para referência interna
