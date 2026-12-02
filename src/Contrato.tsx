@@ -606,6 +606,15 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
   const [avisoReserva, setAvisoReserva] = useState<string | null>(null) // bloqueio ao gerar (pede confirmação)
   const [reservaPreenchida, setReservaPreenchida] = useState(false)
 
+  // ── Vínculo com o Pingolead (CRM) ── acha o negócio que já existe lá, puxa os dados do cliente,
+  // e ao gerar o contrato devolve os dados da venda (lote, preço, entrada, link, bônus) pro negócio.
+  type NegocioPingo = { id: string; nome: string; email: string | null; telefone: string | null; empreendimento: string | null; status: string; numero_lote: string | null }
+  const [vincBusca, setVincBusca] = useState('')
+  const [vincResultados, setVincResultados] = useState<NegocioPingo[]>([])
+  const [vincSel, setVincSel] = useState<{ id: string; nome: string } | null>(null)
+  const [vincBuscando, setVincBuscando] = useState(false)
+  const [vincMsg, setVincMsg] = useState<string>('')
+
   // Enquanto o vendedor não mexer na data da 1ª parcela, ela acompanha a entrada
   // (dia 10 do mês seguinte). Se ele escolher outra data, respeita a escolha.
   useEffect(() => {
@@ -781,6 +790,36 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
     }
   }
 
+  // Busca negócios no Pingo por nome/telefone (edge pingo-vinculo).
+  async function buscarNegociosPingo() {
+    const q = vincBusca.trim()
+    if (q.length < 2) { setVincMsg('Digite ao menos 2 letras ou alguns dígitos do telefone.'); return }
+    setVincBuscando(true); setVincMsg(''); setVincResultados([])
+    try {
+      const { data, error } = await supabase.functions.invoke('pingo-vinculo', { body: { acao: 'buscar', q } })
+      if (error) throw new Error(error.message)
+      const negs = (data?.negocios ?? []) as NegocioPingo[]
+      setVincResultados(negs)
+      if (!negs.length) setVincMsg('Nenhum negócio encontrado no Pingo com esse nome/telefone.')
+    } catch (e) {
+      setVincMsg(e instanceof Error ? e.message : 'Falha ao buscar no Pingo.')
+    } finally {
+      setVincBuscando(false)
+    }
+  }
+
+  // Liga o contrato ao negócio escolhido e puxa o que o Pingo já tem (sem sobrescrever o que já foi digitado).
+  function escolherNegocioPingo(n: NegocioPingo) {
+    setVincSel({ id: n.id, nome: n.nome })
+    setVincResultados([]); setVincBusca(''); setVincMsg('')
+    setC1((p) => ({
+      ...p,
+      nome: p.nome.trim() ? p.nome : (n.nome ?? ''),
+      email: p.email.trim() ? p.email : (n.email ?? ''),
+      telefone: p.telefone.trim() ? p.telefone : (n.telefone ?? ''),
+    }))
+  }
+
   async function gerarDocumento(confirmarReserva = false) {
     setErro(null); setLinkDoc(null); setTentou(true); setAvisoReserva(null)
     const v = validar()
@@ -797,7 +836,32 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
         setAvisoReserva(String(data.mensagem || 'Este lote está reservado.'))
         return
       }
-      if (data?.link) { setLinkDoc(data.link as string); limparRascunho(draftKey) }
+      if (data?.link) {
+        setLinkDoc(data.link as string); limparRascunho(draftKey)
+        // Devolve os dados da venda pro negócio do Pingo (se o consultor vinculou um). Não bloqueia:
+        // o contrato já foi gerado; se o Pingo falhar, só avisa.
+        if (vincSel) {
+          try {
+            const { data: vr, error: ve } = await supabase.functions.invoke('pingo-vinculo', {
+              body: {
+                acao: 'preencher',
+                deal_id: vincSel.id,
+                numero_lote: sim.num_lote,
+                preco_lote: sim.resumo.valor_lote_av,
+                valor_entrada: sim.resumo.entrada,
+                avista: !!sim.avista,
+                link_contrato: data.link,
+                bonus_corretor: sim.bonus ?? null,
+                vendedor_interno: !temCorretor,
+              },
+            })
+            if (ve) setVincMsg('Contrato gerado, mas não consegui atualizar o Pingo: ' + ve.message)
+            else if (vr?.ok) setVincMsg('✓ Dados da venda enviados pro Pingo' + (vr.responsavel_pendente ? ' — falta só escolher "quem vendeu" lá.' : '.'))
+          } catch (e) {
+            setVincMsg('Contrato gerado, mas não consegui atualizar o Pingo: ' + (e instanceof Error ? e.message : ''))
+          }
+        }
+      }
       else setErro('Documento gerado, mas sem link de retorno.')
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Falha ao gerar o documento.')
@@ -850,6 +914,44 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
             )}
           </div>
         )}
+
+        {/* Vínculo com o Pingolead — acha o negócio que já existe e devolve a venda pra lá ao gerar */}
+        <div className="rounded-lg border border-[#262626] bg-[#0f1520] p-3 space-y-2">
+          <p className="text-[11px] uppercase tracking-wide text-gray-400">Negócio no Pingolead</p>
+          {vincSel ? (
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm text-gray-200">✓ Vinculado: <span className="text-white font-medium">{vincSel.nome}</span></p>
+              <button type="button" onClick={() => { setVincSel(null); setVincMsg('') }} className="text-[11px] text-gray-400 hover:text-white underline">trocar</button>
+            </div>
+          ) : (
+            <>
+              <div className="flex gap-2">
+                <input
+                  className={campo}
+                  value={vincBusca}
+                  onChange={(e) => setVincBusca(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); buscarNegociosPingo() } }}
+                  placeholder="Buscar por nome ou telefone do cliente"
+                />
+                <button type="button" onClick={buscarNegociosPingo} disabled={vincBuscando} className="shrink-0 bg-[#1a1a1a] border border-[#333] text-gray-200 px-3 rounded-lg text-xs font-medium hover:border-[#fe5009] disabled:opacity-50">
+                  {vincBuscando ? '...' : 'Buscar'}
+                </button>
+              </div>
+              {vincResultados.length > 0 && (
+                <div className="max-h-48 overflow-y-auto divide-y divide-[#222] rounded-lg border border-[#222]">
+                  {vincResultados.map((n) => (
+                    <button type="button" key={n.id} onClick={() => escolherNegocioPingo(n)} className="w-full text-left px-3 py-2 hover:bg-[#1a1a1a]">
+                      <p className="text-sm text-gray-100">{n.nome}</p>
+                      <p className="text-[11px] text-gray-500">{[n.telefone, n.empreendimento, n.numero_lote ? 'Lote ' + n.numero_lote : null].filter(Boolean).join(' · ') || '—'}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="text-[10px] text-gray-600">Liga este contrato ao negócio que já existe no Pingo: puxa os dados do cliente e, ao gerar, devolve a venda (lote, preço, entrada, link e bônus) pra lá.</p>
+            </>
+          )}
+          {vincMsg && <p className="text-[11px] text-gray-400">{vincMsg}</p>}
+        </div>
 
         {/* Resumo da simulação (o que está sendo contratado) */}
         <div className="rounded-lg bg-[#0d0d0d] border border-[#262626] p-3">
