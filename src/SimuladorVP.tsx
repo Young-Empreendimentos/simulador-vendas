@@ -79,6 +79,9 @@ type Resultado = {
   empreendimento: string
   num_lote: string
   preco_convencional: number
+  preco_final: number
+  total: number
+  avista: boolean
   desconto: number
   entrada: number
   entrada_atinge_bonus: boolean
@@ -91,6 +94,10 @@ type Resultado = {
   reforcos: { mes: number; valor: number; data_str?: string }[]
   vp: VP
   bonus_consultor: number
+  modo_corretor?: boolean
+  comissao_corretor?: number
+  comissao_pct?: number
+  comissao_desconto_max?: number | null
   registro: Registro
   config: {
     juro_interno_aa: number; entrada_minima_pct: number; prazo_maximo: number
@@ -100,6 +107,22 @@ type Resultado = {
 
 const brl = (n: number) =>
   n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+
+// Resumo curto dos reforços pro card: "4 reforços anuais de R$ 1.000" (ou "… · R$ X no total" se valores diferentes).
+function resumoReforcos(reforcos: { mes: number; valor: number; data_str?: string }[]): string {
+  const n = reforcos.length
+  if (!n) return ''
+  const vals = reforcos.map((x) => Number(x.valor))
+  const mesmoValor = vals.every((v) => Math.abs(v - vals[0]) < 0.005)
+  const meses = reforcos.map((x) => x.mes).sort((a, b) => a - b)
+  const gap = meses.length > 1 ? meses[1] - meses[0] : 0
+  const uniforme = gap > 0 && meses.every((m, i) => i === 0 || m - meses[i - 1] === gap)
+  const freqTxt = uniforme ? (gap === 12 ? ' anuais' : gap === 6 ? ' semestrais' : gap === 3 ? ' trimestrais' : gap === 1 ? ' mensais' : ` a cada ${gap} meses`) : ''
+  const plural = n > 1 ? 'reforços' : 'reforço'
+  return mesmoValor
+    ? `${n} ${plural}${freqTxt} de ${brl(vals[0])}`
+    : `${n} ${plural} · ${brl(vals.reduce((s, v) => s + v, 0))} no total`
+}
 
 function paramsIniciais() {
   let p = new URLSearchParams(window.location.search)
@@ -239,13 +262,16 @@ function Dropdown({
 function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: () => void }) {
   const [verReforcos, setVerReforcos] = useState(false)
   const [verVP, setVerVP] = useState(false)
+  const [verTermo, setVerTermo] = useState(true)
   const [shown, setShown] = useState(false)
   useEffect(() => { const id = requestAnimationFrame(() => setShown(true)); return () => cancelAnimationFrame(id) }, [])
   const temReforcos = r.reforcos.length > 0
   const lbl = 'text-[10px] uppercase tracking-wider text-gray-500'
   const { vp } = r
+  const modoCorretor = !!r.modo_corretor
   const cor = (!vp.pode_fechar || vp.score < 0.34) ? '#ff6158' : vp.score < 0.67 ? '#fe5009' : '#26e0a3'
   const qual = !vp.pode_fechar ? 'Bloqueada' : vp.score < 0.34 ? 'Fraca' : vp.score < 0.67 ? 'Média' : 'Forte'
+  const resumoRef = resumoReforcos(r.reforcos)
   return (
     <div className={`bg-[#0f1520] border border-white/[0.08] rounded-2xl p-5 space-y-4 transition-all duration-500 ${shown ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -253,34 +279,71 @@ function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: 
         {r.desconto > 0 && (
           <span className="text-[10px] uppercase tracking-wide text-[#004ebf] border border-[#004ebf]/40 rounded px-1.5 py-0.5">Desconto {brl(r.desconto)}</span>
         )}
+        {/* Olhinho discreto: só o consultor sabe que abre os números internos — o cliente não desconfia. */}
+        <button
+          type="button"
+          onClick={() => setVerVP((v) => !v)}
+          aria-label="Detalhes"
+          title="Detalhes"
+          className="ml-auto text-gray-700 hover:text-gray-400 transition-colors"
+        >
+          <Olho aberto={verVP} />
+        </button>
       </div>
 
-      {/* Gate */}
-      <div className={`flex items-center gap-2.5 px-4 py-3 rounded-xl text-sm font-medium ${vp.pode_fechar ? 'bg-[#26e0a3]/10 text-[#26e0a3]' : 'bg-red-500/10 text-red-400'}`}>
-        <span className={`w-2.5 h-2.5 rounded-full ${vp.pode_fechar ? 'bg-[#26e0a3]' : 'bg-red-400'}`} />
-        {vp.pode_fechar ? 'Pode fechar — VP acima do piso' : `Abaixo do piso — faltam ${brl(vp.falta_para_piso)} de VP`}
-      </div>
-
-      {r.desconto_maximo > 0 && (
-        <p className="text-[11px] text-gray-500 -mt-1">Desconto máximo pra ficar acima do piso: <span className="text-gray-300 tabular-nums">{brl(r.desconto_maximo)}</span></p>
-      )}
-
-      {/* Termômetro */}
-      <div>
-        <div className="flex items-end justify-between mb-2">
-          <div className="font-display text-4xl leading-none tracking-tight tabular-nums" style={{ color: cor }}>
-            {vp.nota.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
-            <span className="text-sm text-gray-500 ml-1">/10</span>
+      {/* Valor negociado = tudo que o cliente paga (lote negociado + ITBI + cartório). O registro entra incluso, financiado na parcela. */}
+      <div className="px-4 py-3 rounded-xl bg-[#131b28]">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className={lbl}>Valor negociado</p>
+            <span className="block mt-0.5 font-display text-2xl tracking-tight text-white tabular-nums">{brl(r.total)}</span>
           </div>
-          <span className="text-xs uppercase tracking-wider font-medium" style={{ color: cor }}>{qual}</span>
+          {r.desconto > 0 && (
+            <div className="text-right text-[11px] text-gray-500 leading-tight">
+              <p>Tabela <span className="line-through">{brl(r.preco_convencional)}</span></p>
+              <p className="text-[#26e0a3]">− {brl(r.desconto)} de desconto</p>
+            </div>
+          )}
         </div>
-        <div className="relative h-3 rounded-full" style={{ background: 'linear-gradient(90deg,#ff6158,#e8a33a 48%,#26e0a3)' }}>
-          <div className="absolute -top-1 w-1 h-5 rounded bg-white transition-all duration-500" style={{ left: `${(vp.score * 100).toFixed(1)}%`, transform: 'translateX(-50%)', boxShadow: '0 0 0 2px #0f1520' }} />
+        <div className="mt-2 pt-2 border-t border-white/[0.06] text-[11px] text-gray-500">
+          Lote {brl(r.preco_final)} + ITBI {brl(r.registro.itbi)} + cartório {brl(r.registro.cartorio)} · registro financiado na parcela
         </div>
-        <div className="flex justify-between mt-1.5 text-[10px] text-gray-500"><span>Piso</span><span>À vista cheio</span></div>
       </div>
 
-      {/* Parcela + bônus */}
+      {/* Termômetro — aberto por padrão; o consultor pode ocultar (olhinho) pra mostrar a tela pro cliente */}
+      <div>
+        <div className="flex items-end justify-between mb-2 min-h-[14px]">
+          {verTermo && (
+            <div className="font-display text-4xl leading-none tracking-tight tabular-nums" style={{ color: cor }}>
+              {vp.nota.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+              <span className="text-sm text-gray-500 ml-1">/10</span>
+            </div>
+          )}
+          <div className="flex items-center gap-2 ml-auto">
+            {verTermo && <span className="text-xs uppercase tracking-wider font-medium" style={{ color: cor }}>{qual}</span>}
+            <button type="button" onClick={() => setVerTermo((v) => !v)} aria-label="Avaliação" title="Avaliação" className="text-gray-700 hover:text-gray-400 transition-colors"><Olho aberto={verTermo} /></button>
+          </div>
+        </div>
+        {verTermo && (
+          <>
+            <div className="relative h-3 rounded-full" style={{ background: 'linear-gradient(90deg,#ff6158,#e8a33a 48%,#26e0a3)' }}>
+              <div className="absolute -top-1 w-1 h-5 rounded bg-white transition-all duration-500" style={{ left: `${(vp.score * 100).toFixed(1)}%`, transform: 'translateX(-50%)', boxShadow: '0 0 0 2px #0f1520' }} />
+            </div>
+            <div className="flex justify-between mt-1.5 text-[10px] text-gray-500"><span>Mínimo</span><span>Preço cheio</span></div>
+            <div className="mt-3 flex items-center justify-between bg-[#131b28] rounded-xl px-3 py-2.5">
+              <p className={lbl}>{modoCorretor ? 'Comissão do corretor' : 'Bônus do consultor'}</p>
+              <div className="text-right">
+                <CountUp value={modoCorretor ? (r.comissao_corretor ?? 0) : r.bonus_consultor} className="block font-display text-xl tracking-tight text-[#26e0a3]" />
+                {modoCorretor
+                  ? (r.comissao_pct ?? 0) > 0 && <p className="text-[10px] text-gray-500">{Number(r.comissao_pct).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}% da tabela do corretor</p>
+                  : vp.pode_fechar && !r.entrada_atinge_bonus && <p className="text-[10px] text-[#e8a33a]">abaixo de 10% → sem bônus</p>}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Parcela + entrada/reforços — o que o cliente paga. Sempre visível. */}
       <div className="grid grid-cols-2 gap-2.5">
         <div className="bg-[#131b28] rounded-xl p-3">
           <p className={lbl}>Parcela do cliente</p>
@@ -288,33 +351,20 @@ function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: 
           <p className="text-[10px] text-gray-500 mt-0.5">em {r.prazo_meses}x · lote + registro</p>
         </div>
         <div className="bg-[#131b28] rounded-xl p-3">
-          <p className={lbl}>Bônus do consultor</p>
-          <CountUp value={r.bonus_consultor} className="block mt-1 font-display text-2xl tracking-tight text-[#26e0a3]" />
-          {vp.pode_fechar && !r.entrada_atinge_bonus && (
-            <p className="text-[10px] text-[#e8a33a] mt-0.5">abaixo de 10% → sem bônus</p>
-          )}
+          <p className={lbl}>Entrada + reforços</p>
+          <CountUp value={r.entrada} className="block mt-1 font-display text-2xl tracking-tight text-white" />
+          <p className="text-[10px] text-gray-500 mt-0.5">de entrada{resumoRef ? ` · ${resumoRef}` : ' · sem reforços'}</p>
         </div>
       </div>
 
-      {/* VP interno (proposta, piso, excedente) — tudo atrás do olhinho; o consultor não precisa ver no dia a dia. */}
-      <div className="space-y-2.5">
-        <button
-          type="button"
-          onClick={() => setVerVP((v) => !v)}
-          aria-expanded={verVP}
-          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-dashed border-white/[0.12] text-[11px] font-medium text-gray-500 hover:text-gray-300 hover:border-white/20 transition-colors"
-        >
-          <Olho aberto={verVP} />
-          {verVP ? 'Ocultar números internos do VP' : 'Ver números internos do VP'}
-        </button>
-        {verVP && (
-          <div className="grid grid-cols-3 gap-2.5 text-center">
-            <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Proposta</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.proposta)}</span></div>
-            <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Piso</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.piso)}</span></div>
-            <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Excedente</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.excedente)}</span></div>
-          </div>
-        )}
-      </div>
+      {/* Números internos do VP (proposta, piso, excedente) — só aparecem quando o consultor toca no olhinho do topo. */}
+      {verVP && (
+        <div className="grid grid-cols-3 gap-2.5 text-center">
+          <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Proposta</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.proposta)}</span></div>
+          <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Piso</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.piso)}</span></div>
+          <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Excedente</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.excedente)}</span></div>
+        </div>
+      )}
 
       {temReforcos && (
         <div className="bg-[#131b28] rounded-xl">
@@ -338,17 +388,17 @@ function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: 
         </div>
       )}
 
-      {/* Registro */}
-      <div className="flex items-center justify-between text-xs text-gray-400 border-t border-white/[0.08] pt-3">
-        <span>Registro (ITBI {brl(r.registro.itbi)} + cartório {brl(r.registro.cartorio)}) · financiado na parcela</span>
-        <span className="tabular-nums">{brl(r.registro.total)}</span>
-      </div>
-
       <div className="border-t border-white/[0.08] pt-3 space-y-2">
-        <div className="flex items-center justify-end">
-          <button onClick={onGerarContrato} className="text-sm text-[#fe5009] hover:text-orange-400 font-medium whitespace-nowrap transition-colors">Gerar contrato →</button>
+        <div className="flex items-center justify-end gap-3">
+          {!vp.pode_fechar && <span className="text-[11px] text-red-400 mr-auto">A condição não fecha — ajuste para gerar o contrato.</span>}
+          <button
+            onClick={onGerarContrato}
+            disabled={!vp.pode_fechar}
+            title={vp.pode_fechar ? '' : 'Simulação não fecha — ajuste as condições'}
+            className={`text-sm font-medium whitespace-nowrap transition-colors ${vp.pode_fechar ? 'text-[#fe5009] hover:text-orange-400' : 'text-gray-600 cursor-not-allowed'}`}
+          >Gerar contrato →</button>
         </div>
-        <p className="text-[10px] text-gray-600">VP, piso e bônus são só sobre o lote; ITBI e cartório ficam fora do VP. Simulação sem valor contratual.</p>
+        <p className="text-[10px] text-gray-600">{modoCorretor ? 'Comissão' : 'Bônus'} e valores são calculados só sobre o lote; ITBI e cartório ficam fora. Simulação sem valor contratual.</p>
       </div>
     </div>
   )
@@ -377,6 +427,10 @@ export default function SimuladorVP() {
   const [erro, setErro] = useState<string | null>(null)
   const [resultados, setResultados] = useState<Resultado[]>([])
   const [contratoSim, setContratoSim] = useState<Resultado | null>(null)
+  const [maxDescPct, setMaxDescPct] = useState<number | null>(null)
+  const [provandoDesc, setProvandoDesc] = useState(false)
+  // Modo CORRETOR EXTERNO: consultor simula/gera p/ corretor. Sem bônus; comissão pela tabela; desconto travado pela tabela.
+  const [modoCorretor, setModoCorretor] = useState(false)
 
   // Empreendimentos liberados pro usuário (vazio no perfil = todos).
   const empPermitidos = useMemo(() => {
@@ -420,6 +474,35 @@ export default function SimuladorVP() {
     setReforcos(itens)
   }, [gValor, gFreqMeses, gData, fimContrato, reforcosManual, gModo, gQtd])
 
+  // Degraus de desconto liberados pelo PISO: prova o motor (desconto 0) e lê o desconto máximo
+  // que ainda fecha, convertido em %. Reativo ao prazo/entrada/reforços — não oferece desconto inviável.
+  useEffect(() => {
+    if (tipoVenda !== 'aprazo') { setMaxDescPct(null); return }
+    const ent = Number(entrada) || 0
+    const pr = Number(prazo) || 0
+    if (!empreendimento || !numLote.trim() || ent < 500 || pr < 1) { setMaxDescPct(null); return }
+    let cancel = false
+    setProvandoDesc(true)
+    const timer = setTimeout(async () => {
+      try {
+        const { data, error } = await supabase.functions.invoke('simular-vp', {
+          body: { empreendimento, num_lote: numLote.trim(), entrada: ent, prazo_meses: pr, desconto_pct: 0, reforcos: listaReforcos.map(({ mes, valor }) => ({ mes, valor })), ...(modoCorretor ? { corretor: true } : {}) },
+        })
+        if (cancel) return
+        if (error || data?.erro || !(Number(data?.preco_convencional) > 0)) { setMaxDescPct(null); return }
+        // Corretor: o teto do desconto é a TABELA (comissao_desconto_max). Consultor: é o piso do VP.
+        const pct = modoCorretor
+          ? Number(data.comissao_desconto_max)
+          : (Number(data.desconto_maximo) / Number(data.preco_convencional)) * 100
+        setMaxDescPct(Number.isFinite(pct) ? Math.max(0, pct) : 0)
+      } catch { if (!cancel) setMaxDescPct(null) } finally { if (!cancel) setProvandoDesc(false) }
+    }, 450)
+    return () => { cancel = true; clearTimeout(timer) }
+  }, [empreendimento, numLote, entrada, prazo, listaReforcos, tipoVenda, modoCorretor])
+
+  // Desconto é MANUAL (%). Passou do máximo (piso do VP, ou a tabela no modo corretor)? Avisa e não deixa simular.
+  const descInvalido = maxDescPct != null && !provandoDesc && (Number(desconto) || 0) > maxDescPct + 0.05
+
   function editReforco(id: string, patch: Partial<Reforco>) {
     setReforcosManual(true)
     setReforcos((rs) => rs.map((x) => (x.id === id ? { ...x, ...patch } : x)))
@@ -442,14 +525,16 @@ export default function SimuladorVP() {
     if (!numLote.trim()) return setErro('Informe o número do lote.')
     if (tipoVenda === 'avista') return // à vista não chama o motor na v1
     if ((Number(entrada) || 0) < 500) return setErro('Entrada mínima é R$ 500,00.')
+    if (descInvalido) return setErro('Esse desconto não fecha a negociação — reduza o percentual.')
 
     const body: Record<string, unknown> = {
       empreendimento,
       num_lote: numLote.trim(),
       entrada: Number(entrada) || 0,
       prazo_meses: Number(prazo) || 0,
-      desconto: Number(desconto) || 0,
+      desconto_pct: Number(desconto) || 0,
       reforcos: listaReforcos.map(({ mes, valor }) => ({ mes, valor })),
+      ...(modoCorretor ? { corretor: true } : {}),
     }
 
     setCarregando(true)
@@ -499,6 +584,15 @@ export default function SimuladorVP() {
               <button type="button" onClick={() => setTipoVenda('avista')} className={`flex-1 text-xs px-2 py-2 rounded-md transition-colors ${tipoVenda === 'avista' ? 'bg-[#fe5009] text-white' : 'text-gray-400 hover:text-white'}`}>À vista</button>
             </div>
 
+            {/* Para quem é a venda — consultor (com bônus) ou corretor externo (comissão da tabela, sem bônus) */}
+            <div className="flex gap-1 bg-[#0b111b] border border-white/[0.07] rounded-lg p-0.5">
+              <button type="button" onClick={() => setModoCorretor(false)} className={`flex-1 text-xs px-2 py-2 rounded-md transition-colors ${!modoCorretor ? 'bg-[#004ebf] text-white' : 'text-gray-400 hover:text-white'}`}>Venda do consultor</button>
+              <button type="button" onClick={() => setModoCorretor(true)} className={`flex-1 text-xs px-2 py-2 rounded-md transition-colors ${modoCorretor ? 'bg-[#004ebf] text-white' : 'text-gray-400 hover:text-white'}`}>Corretor externo</button>
+            </div>
+            {modoCorretor && (
+              <p className="text-[10px] text-gray-500 -mt-1.5 px-0.5">Sem bônus — comissão pela tabela do corretor (quanto menor o prazo e o desconto, maior a comissão).</p>
+            )}
+
             {/* Campos principais */}
             <div>
               <label className={label}>Empreendimento</label>
@@ -532,7 +626,7 @@ export default function SimuladorVP() {
                 <div>
                   <label className={label}>Entrada Young <span className="text-gray-600 font-normal">(empresa)</span></label>
                   <input className={campo} type="number" min={500} value={entrada} onChange={(e) => setEntrada(e.target.value)} placeholder="R$ (mín. 500)" />
-                  <p className="text-[10px] text-gray-600 mt-1">Mín. R$ 500. Abaixo de 10% do preço fecha, mas não gera bônus.</p>
+                  <p className="text-[10px] text-gray-600 mt-1">{modoCorretor ? 'Mín. R$ 500.' : 'Mín. R$ 500. Abaixo de 10% do preço fecha, mas não gera bônus.'}</p>
                 </div>
               </>
             ) : (
@@ -552,9 +646,30 @@ export default function SimuladorVP() {
                   <span className="h-px flex-1 bg-white/[0.08]" />
                 </div>
                 <div>
-                  <label className={label}>Desconto no preço <span className="text-gray-600 font-normal">(autonomia)</span></label>
-                  <input className={campo} type="number" value={desconto} onChange={(e) => setDesconto(e.target.value)} placeholder="R$ 0" />
-                  <p className="text-[10px] text-gray-600 mt-1">Pode descontar enquanto o VP ficar acima do piso.</p>
+                  <label className={label}>Desconto no preço <span className="text-gray-600 font-normal">(%)</span></label>
+                  <input
+                    className={`${campo} ${descInvalido ? '!border-red-500/70 focus:!border-red-500' : ''}`}
+                    type="number"
+                    min={0}
+                    value={desconto}
+                    onChange={(e) => setDesconto(e.target.value)}
+                    placeholder="0%"
+                  />
+                  <p className={`text-[10px] mt-1 ${descInvalido ? 'text-red-400' : 'text-gray-600'}`}>
+                    {maxDescPct == null
+                      ? 'Defina entrada e prazo para validar o desconto.'
+                      : provandoDesc
+                        ? 'Conferindo o desconto possível…'
+                        : descInvalido
+                          ? (modoCorretor
+                              ? `A tabela do corretor não permite esse desconto — máximo ${maxDescPct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%.`
+                              : `Esse desconto não fecha essa negociação — máximo ${maxDescPct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%.`)
+                          : maxDescPct < 0.5
+                            ? (modoCorretor ? 'Sem desconto permitido nessa condição pela tabela do corretor.' : 'Sem margem de desconto nessa condição.')
+                            : (modoCorretor
+                                ? `O corretor pode descontar até ${maxDescPct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% nessa condição.`
+                                : `Dá pra descontar até ${maxDescPct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% nessa condição.`)}
+                  </p>
                 </div>
               </>
             )}
@@ -678,7 +793,7 @@ export default function SimuladorVP() {
             {/* Simular */}
             <button
               onClick={() => simular()}
-              disabled={carregando || tipoVenda === 'avista'}
+              disabled={carregando || tipoVenda === 'avista' || descInvalido}
               className="btn-shine w-full inline-flex items-center justify-center gap-2 bg-gradient-to-b from-[#ff6a25] to-[#fe5009] hover:from-[#ff7a3a] hover:to-[#ff5a15] text-white font-semibold px-6 py-2.5 rounded-xl shadow-lg shadow-[#fe5009]/25 hover:shadow-[#fe5009]/40 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] disabled:opacity-60 disabled:translate-y-0 disabled:cursor-not-allowed transition-all duration-200"
             >
               {carregando ? (
@@ -725,7 +840,27 @@ export default function SimuladorVP() {
       </div>
 
       {contratoSim && (
-        <Contrato sim={{ ...contratoSim, bonus: contratoSim.bonus_consultor, comissao: 0 } as never} onClose={() => setContratoSim(null)} />
+        <Contrato
+          sim={{
+            empreendimento: contratoSim.empreendimento,
+            num_lote: contratoSim.num_lote,
+            avista: contratoSim.avista,
+            bonus: contratoSim.modo_corretor ? 0 : contratoSim.bonus_consultor,
+            comissao: contratoSim.modo_corretor ? (contratoSim.comissao_corretor ?? 0) : 0,
+            resumo: {
+              valor_lote_av: contratoSim.preco_final,   // valor NEGOCIADO (preço − desconto), não o de tabela
+              entrada: contratoSim.entrada,
+              parcela_mensal: contratoSim.parcela_mensal,
+              prazo_meses: contratoSim.prazo_meses,
+              itbi: contratoSim.registro.itbi,
+              cartorio: contratoSim.registro.cartorio,
+              total_parcelas: Math.round((contratoSim.preco_final - contratoSim.entrada - contratoSim.total_reforcos + contratoSim.registro.total) * 100) / 100,
+              total_pago: contratoSim.total,
+            },
+            reforcos: contratoSim.reforcos.map((x) => ({ mes: x.mes, valor: String(x.valor), data_str: x.data_str ?? '' })),
+          }}
+          onClose={() => setContratoSim(null)}
+        />
       )}
     </>
   )

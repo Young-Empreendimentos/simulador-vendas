@@ -27,6 +27,23 @@ function vpFluxo(entrada: number, parcela: number, n: number, i: number, reforco
   return vp;
 }
 
+// Tabela de comissão do corretor externo (prazo × desconto). MESMA lógica da simular-vp-externo.
+type Celula = { prazo_ate: number; desconto_pct: number; comissao_pct: number };
+// Linha da tabela para o prazo: à vista = 0; senão o primeiro teto >= prazo ("Até 12x", "Até 36x"...).
+function linhaDoPrazo(tabela: Celula[], avista: boolean, prazo: number): number | null {
+  if (avista) return tabela.some((c) => c.prazo_ate === 0) ? 0 : null;
+  const tetos = [...new Set(tabela.map((c) => c.prazo_ate).filter((p) => p > 0))].sort((a, b) => a - b);
+  for (const t of tetos) if (prazo <= t) return t;
+  return null;
+}
+// Célula do desconto: o primeiro degrau >= desconto pedido (3% cai na coluna "5%").
+// Sem célula = combinação prazo + desconto NÃO permitida (o "–" da tabela).
+function celulaDoDesconto(tabela: Celula[], prazoAte: number, descPct: number): Celula | null {
+  const linha = tabela.filter((c) => c.prazo_ate === prazoAte).sort((a, b) => a.desconto_pct - b.desconto_pct);
+  for (const c of linha) if (descPct <= c.desconto_pct + 1e-9) return c;
+  return null;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return j({ erro: "METODO", mensagem: "Use POST." }, 405);
@@ -121,7 +138,7 @@ Deno.serve(async (req: Request) => {
   if (!avista && entrada < ABS_MIN) {
     return j({ erro: "ENTRADA_MINIMA", mensagem: `Entrada mínima é R$ ${ABS_MIN}.` }, 409);
   }
-  const entradaMinBonus = (entMinPct / 100) * preco;   // 10% do preço = limiar pro bônus
+  const entradaMinBonus = (entMinPct / 100) * precoLiq;   // 10% do VALOR NEGOCIADO (preço − desconto) = limiar pro bônus (Elen 2026-12-02)
   const entradaAtingeBonus = entrada >= entradaMinBonus - 0.5;
 
   const totalReforcos = reforcos.reduce((s, r) => s + r.valor, 0);
@@ -169,6 +186,32 @@ Deno.serve(async (req: Request) => {
   const totalCliente = precoLiq + registro;                          // sem juros: tudo que o cliente paga (lote + registro)
 
   const r2 = (x: number) => Number(x.toFixed(2));
+
+  // Modo CORRETOR EXTERNO dentro do simulador interno (consultor gerando p/ corretor): SEM bônus,
+  // comissão pela TABELA (comercial_comissao_corretor_vp) e o DESCONTO é travado pela própria tabela
+  // (célula "–" = combinação não permitida). O piso do VP continua valendo como gate de pode_fechar.
+  const corretorModo = (raw.corretor === true || raw.corretor === "true") && papel === "interno";
+  let comissaoCorretor = 0, comissaoPct = 0;
+  let comissaoDescMax: number | null = null;
+  if (corretorModo) {
+    const { data: tabRaw, error: errTab } = await db.from("comercial_comissao_corretor_vp").select("prazo_ate,desconto_pct,comissao_pct");
+    if (errTab || !tabRaw || !tabRaw.length) return j({ erro: "COMISSAO_INDISPONIVEL", mensagem: "Tabela de comissão do corretor indisponível." }, 503);
+    const tabela: Celula[] = (tabRaw as Array<Record<string, unknown>>).map((c) => ({ prazo_ate: Number(c.prazo_ate), desconto_pct: Number(c.desconto_pct), comissao_pct: Number(c.comissao_pct) }));
+    const prazoAte = linhaDoPrazo(tabela, avista, prazo);
+    if (prazoAte == null) {
+      const maxPrazo = Math.max(...tabela.map((c) => c.prazo_ate));
+      return j({ erro: "PRAZO_NAO_PERMITIDO", mensagem: `Para corretor, o prazo máximo é ${maxPrazo}x.` }, 409);
+    }
+    comissaoDescMax = Math.max(...tabela.filter((c) => c.prazo_ate === prazoAte).map((c) => c.desconto_pct));
+    const descPctEfetivo = preco > 0 ? (desconto / preco) * 100 : 0;
+    const cel = celulaDoDesconto(tabela, prazoAte, descPctEfetivo);
+    if (!cel) {
+      const rotulo = avista ? "à vista" : `até ${prazoAte}x`;
+      return j({ erro: "COMBINACAO_NAO_PERMITIDA", mensagem: `Para corretor ${rotulo}, o desconto máximo é ${comissaoDescMax}%.` }, 409);
+    }
+    comissaoPct = cel.comissao_pct;
+    comissaoCorretor = r2(precoLiq * comissaoPct / 100);  // sobre o preço final (lote com desconto), sem ITBI/cartório
+  }
 
   // Externo (corretor): só o subconjunto SEGURO — sem juro interno, piso, excedente, bônus, custo ou desconto máximo.
   // "pode_fechar" vai só como sim/não (nenhum número do VP sai daqui).
@@ -225,7 +268,11 @@ Deno.serve(async (req: Request) => {
       pode_fechar: gateOk,
       falta_para_piso: gateOk ? 0 : r2(vpPiso - vpProposta),
     },
-    bonus_consultor: r2(bonus),
+    bonus_consultor: corretorModo ? 0 : r2(bonus),
+    modo_corretor: corretorModo,
+    comissao_corretor: comissaoCorretor,          // comissão do corretor (R$) = % da tabela sobre o preço final
+    comissao_pct: comissaoPct,                    // % da célula prazo × desconto
+    comissao_desconto_max: comissaoDescMax,       // teto do desconto (%) permitido pela tabela nessa linha de prazo
     registro: { itbi: r2(itbi), itbi_percentual: itbiPct * 100, cartorio, total: r2(registro) },
     config: {
       juro_interno_aa: juroAA,
