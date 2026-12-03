@@ -235,7 +235,10 @@ Deno.serve(async (req) => {
   const preco_conv_vp = round2(precoVpRow?.preco_convencional || 0);
   if (!(preco_conv_vp > 0)) return j({ erro: "LOTE_SEM_PRECO_VP", mensagem: `Lote ${num_lote} de "${empreendimento_input}" não tem preço de VP cadastrado.` }, 404);
   // Desconto efetivo = quanto o valor negociado ficou abaixo do preço convencional (mesma base da simulação).
-  const desconto_pct_vp = preco_conv_vp > 0 ? Math.max(0, (preco_conv_vp - valor_lote_av) / preco_conv_vp * 100) : 0;
+  // round2: o valor negociado chega arredondado a centavos, então o desconto recalculado vem com ruído
+  // (ex.: 10% vira 10,0000044%), o que jogava o degrau da comissão pro de cima (15% → 6,5%). Arredondar
+  // recupera o desconto limpo que o consultor digitou e a simulação usou, casando a comissão dos dois lados.
+  const desconto_pct_vp = round2(preco_conv_vp > 0 ? Math.max(0, (preco_conv_vp - valor_lote_av) / preco_conv_vp * 100) : 0);
 
   const { data: tabCom } = await db.from("comercial_comissao_corretor_vp").select("prazo_ate,desconto_pct,comissao_pct");
   const tabela = (tabCom ?? []).map((c) => ({ prazo_ate: Number(c.prazo_ate), desconto_pct: Number(c.desconto_pct), comissao_pct: Number(c.comissao_pct) }));
