@@ -745,9 +745,9 @@ export default function Contrato({ sim, onClose }: { sim: SimParaContrato; onClo
   }
 
   async function chamar(gerar: boolean, confirmarReserva = false) {
-    // VP: com corretor, vai pra função VP (comissão pela tabela do corretor, sempre à parte).
-    // Sem corretor, segue a de sempre (gerar-contrato) — ainda pendente de versão VP própria.
-    const fn = temCorretor ? 'gerar-contrato-corretor-vp' : 'gerar-contrato'
+    // VP: com corretor → gerar-contrato-corretor-vp (comissão pela tabela, à parte);
+    // sem corretor → gerar-contrato-vp (lê o preço de VP, sem comissão). As de produção ficam intocadas.
+    const fn = temCorretor ? 'gerar-contrato-corretor-vp' : 'gerar-contrato-vp'
     const { data, error } = await supabase.functions.invoke(fn, { body: montarBody(gerar, confirmarReserva) })
     if (error) {
       let msg = error.message
