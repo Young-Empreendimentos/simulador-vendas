@@ -332,19 +332,27 @@ function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: 
         )}
       </div>
 
-      {/* Parcela + entrada/reforços — o que o cliente paga. Sempre visível. */}
-      <div className="grid grid-cols-2 gap-2.5">
+      {/* Pagamento — à vista (valor único hoje) ou à prazo (parcela + entrada/reforços). Sempre visível. */}
+      {r.avista ? (
         <div className="bg-[#131b28] rounded-xl p-3">
-          <p className={lbl}>Parcela do cliente</p>
-          <CountUp value={r.parcela_mensal} className="block mt-1 font-display text-2xl tracking-tight text-[#fe5009]" />
-          <p className="text-[10px] text-gray-500 mt-0.5">em {r.prazo_meses}x · lote + registro</p>
+          <p className={lbl}>Pagamento à vista</p>
+          <CountUp value={r.total} className="block mt-1 font-display text-2xl tracking-tight text-[#fe5009]" />
+          <p className="text-[10px] text-gray-500 mt-0.5">pago integralmente hoje · lote + registro</p>
         </div>
-        <div className="bg-[#131b28] rounded-xl p-3">
-          <p className={lbl}>Entrada + reforços</p>
-          <CountUp value={r.entrada} className="block mt-1 font-display text-2xl tracking-tight text-white" />
-          <p className="text-[10px] text-gray-500 mt-0.5">de entrada{resumoRef ? ` · ${resumoRef}` : ' · sem reforços'}</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="bg-[#131b28] rounded-xl p-3">
+            <p className={lbl}>Parcela do cliente</p>
+            <CountUp value={r.parcela_mensal} className="block mt-1 font-display text-2xl tracking-tight text-[#fe5009]" />
+            <p className="text-[10px] text-gray-500 mt-0.5">em {r.prazo_meses}x · lote + registro</p>
+          </div>
+          <div className="bg-[#131b28] rounded-xl p-3">
+            <p className={lbl}>Entrada + reforços</p>
+            <CountUp value={r.entrada} className="block mt-1 font-display text-2xl tracking-tight text-white" />
+            <p className="text-[10px] text-gray-500 mt-0.5">de entrada{resumoRef ? ` · ${resumoRef}` : ' · sem reforços'}</p>
+          </div>
         </div>
-      </div>
+      )}
 
       {temReforcos && (
         <div className="bg-[#131b28] rounded-xl">
@@ -457,17 +465,19 @@ export default function SimuladorVP() {
   // Degraus de desconto liberados pelo PISO: prova o motor (desconto 0) e lê o desconto máximo
   // que ainda fecha, convertido em %. Reativo ao prazo/entrada/reforços — não oferece desconto inviável.
   useEffect(() => {
-    if (tipoVenda !== 'aprazo') { setMaxDescPct(null); return }
+    const avista = tipoVenda === 'avista'
     const ent = Number(entrada) || 0
     const pr = Number(prazo) || 0
-    if (!empreendimento || !numLote.trim() || ent < 500 || pr < 1) { setMaxDescPct(null); return }
+    // À vista: basta empreendimento + lote (sem entrada/prazo). À prazo: precisa entrada >= 500 e prazo >= 1.
+    if (!empreendimento || !numLote.trim() || (!avista && (ent < 500 || pr < 1))) { setMaxDescPct(null); return }
     let cancel = false
     setProvandoDesc(true)
+    const probe = avista
+      ? { empreendimento, num_lote: numLote.trim(), avista: true, desconto_pct: 0, ...(modoCorretor ? { corretor: true } : {}) }
+      : { empreendimento, num_lote: numLote.trim(), entrada: ent, prazo_meses: pr, desconto_pct: 0, reforcos: listaReforcos.map(({ mes, valor }) => ({ mes, valor })), ...(modoCorretor ? { corretor: true } : {}) }
     const timer = setTimeout(async () => {
       try {
-        const { data, error } = await supabase.functions.invoke('simular-vp', {
-          body: { empreendimento, num_lote: numLote.trim(), entrada: ent, prazo_meses: pr, desconto_pct: 0, reforcos: listaReforcos.map(({ mes, valor }) => ({ mes, valor })), ...(modoCorretor ? { corretor: true } : {}) },
-        })
+        const { data, error } = await supabase.functions.invoke('simular-vp', { body: probe })
         if (cancel) return
         if (error || data?.erro || !(Number(data?.preco_convencional) > 0)) { setMaxDescPct(null); return }
         // Corretor: o teto do desconto é a TABELA (comissao_desconto_max). Consultor: é o piso do VP.
@@ -503,19 +513,28 @@ export default function SimuladorVP() {
     setErro(null)
     if (!empreendimento) return setErro('Selecione o empreendimento.')
     if (!numLote.trim()) return setErro('Informe o número do lote.')
-    if (tipoVenda === 'avista') return // à vista não chama o motor na v1
-    if ((Number(entrada) || 0) < 500) return setErro('Entrada mínima é R$ 500,00.')
+    const avista = tipoVenda === 'avista'
+    if (!avista && (Number(entrada) || 0) < 500) return setErro('Entrada mínima é R$ 500,00.')
     if (descInvalido) return setErro('Esse desconto não fecha a negociação — reduza o percentual.')
 
-    const body: Record<string, unknown> = {
-      empreendimento,
-      num_lote: numLote.trim(),
-      entrada: Number(entrada) || 0,
-      prazo_meses: Number(prazo) || 0,
-      desconto_pct: Number(desconto) || 0,
-      reforcos: listaReforcos.map(({ mes, valor }) => ({ mes, valor })),
-      ...(modoCorretor ? { corretor: true } : {}),
-    }
+    // À vista: paga o preço final inteiro hoje (sem entrada/prazo/reforços). Pode ter desconto à vista (travado pelo piso).
+    const body: Record<string, unknown> = avista
+      ? {
+          empreendimento,
+          num_lote: numLote.trim(),
+          avista: true,
+          desconto_pct: Number(desconto) || 0,
+          ...(modoCorretor ? { corretor: true } : {}),
+        }
+      : {
+          empreendimento,
+          num_lote: numLote.trim(),
+          entrada: Number(entrada) || 0,
+          prazo_meses: Number(prazo) || 0,
+          desconto_pct: Number(desconto) || 0,
+          reforcos: listaReforcos.map(({ mes, valor }) => ({ mes, valor })),
+          ...(modoCorretor ? { corretor: true } : {}),
+        }
 
     setCarregando(true)
     try {
@@ -617,8 +636,8 @@ export default function SimuladorVP() {
               </div>
             )}
 
-            {/* Condições — desconto (autonomia do VP) */}
-            {tipoVenda === 'aprazo' && (
+            {/* Condições — desconto (autonomia do VP), vale p/ à prazo E à vista (desconto à vista, travado pelo piso) */}
+            {(
               <>
                 <div className="flex items-center gap-2 pt-1">
                   <span className="h-px flex-1 bg-white/[0.08]" />
@@ -637,7 +656,7 @@ export default function SimuladorVP() {
                   />
                   <p className={`text-[10px] mt-1 ${descInvalido ? 'text-red-400' : 'text-gray-600'}`}>
                     {maxDescPct == null
-                      ? 'Defina entrada e prazo para validar o desconto.'
+                      ? (tipoVenda === 'avista' ? 'Selecione o empreendimento e o lote para validar o desconto.' : 'Defina entrada e prazo para validar o desconto.')
                       : provandoDesc
                         ? 'Conferindo o desconto possível…'
                         : descInvalido
@@ -773,7 +792,7 @@ export default function SimuladorVP() {
             {/* Simular */}
             <button
               onClick={() => simular()}
-              disabled={carregando || tipoVenda === 'avista' || descInvalido}
+              disabled={carregando || descInvalido}
               className="btn-shine w-full inline-flex items-center justify-center gap-2 bg-gradient-to-b from-[#ff6a25] to-[#fe5009] hover:from-[#ff7a3a] hover:to-[#ff5a15] text-white font-semibold px-6 py-2.5 rounded-xl shadow-lg shadow-[#fe5009]/25 hover:shadow-[#fe5009]/40 hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98] disabled:opacity-60 disabled:translate-y-0 disabled:cursor-not-allowed transition-all duration-200"
             >
               {carregando ? (
@@ -800,12 +819,7 @@ export default function SimuladorVP() {
 
         {/* ================= COLUNA DIREITA — proposta ================= */}
         <div className="space-y-4">
-          {tipoVenda === 'avista' ? (
-            <div className="pop-in bg-[#0f1520] border border-[#26e0a3]/30 rounded-2xl p-6 space-y-2">
-              <p className="font-display text-white text-base">À vista</p>
-              <p className="text-sm text-gray-300">Pagamento integral — o VP é o preço cheio (melhor caso). O cálculo completo do à vista no VP entra em breve.</p>
-            </div>
-          ) : resultados.length === 0 ? (
+          {resultados.length === 0 ? (
             <div className="pop-in bg-[#0f1520] border border-dashed border-white/[0.12] rounded-2xl p-8 text-center text-gray-500 text-sm min-h-[10rem] flex items-center justify-center">
               <span>Preencha os dados e clique em <span className="text-gray-300 mx-1">Simular</span> para ver a proposta.</span>
             </div>
