@@ -161,8 +161,10 @@ Deno.serve(async (req: Request) => {
   // VP da proposta: SÓ sobre o lote (ITBI/cartório ficam de fora do VP). Convencional sem juros ao cliente; desconto reduz o preço.
   const vpProposta = vpFluxo(entrada, parcelaLote, prazo, i, reforcos);
 
-  // VP da condição máxima (PISO): preço CHEIO do lote, entrada mínima (%), prazo máximo do VP, sem reforço.
-  const entPiso = Math.max((entMinPct / 100) * preco, ABS_MIN);
+  // VP da condição máxima (PISO): preço CHEIO do lote, entrada MÍNIMA ABSOLUTA (R$ 500 = ABS_MIN), prazo máximo do VP, sem reforço.
+  // A entrada deixa de ser trava do "pode fechar": qualquer entrada >= ABS_MIN fecha em qualquer prazo (inclusive 240x), no preço cheio.
+  // Continuam travando o prazo máximo e o desconto; os entMinPct (10%) valem só pro bônus. (Elen 2026-12-08)
+  const entPiso = ABS_MIN;
   const parcPiso = Math.max(0, preco - entPiso) / prazoMax;
   const vpPiso = vpFluxo(entPiso, parcPiso, prazoMax, i, []);
 
