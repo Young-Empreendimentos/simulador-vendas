@@ -16,7 +16,7 @@ const j = (body: unknown, status = 200) =>
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-const CAMPOS_CFG = "empreendimento,juro_interno_aa,entrada_minima_pct,bonus_excedente_pct,gatilho_comissao_pct,prazo_maximo,vp_ativo,atualizado_em,atualizado_por";
+const CAMPOS_CFG = "empreendimento,juro_interno_aa,entrada_minima_pct,bonus_excedente_pct,gatilho_comissao_pct,prazo_maximo,atualizado_em,atualizado_por";
 
 // Limites de cada parâmetro (o banco também tem CHECK, mais largo — defesa em dobro).
 const LIMITES: Record<string, { min: number; max: number; inteiro?: boolean; nome: string }> = {
@@ -118,15 +118,13 @@ Deno.serve(async (req: Request) => {
       if (v < lim.min || v > lim.max) { erros.push(`${lim.nome}: precisa ficar entre ${lim.min} e ${lim.max}.`); continue; }
       novo[campo] = v;
     }
-    if (typeof raw.vp_ativo !== "boolean") erros.push("VP ligado: valor inválido.");
-    else novo.vp_ativo = raw.vp_ativo;
     if (erros.length) return j({ erro: "VALIDACAO", mensagem: erros.join(" ") }, 400);
 
     // Só o que mudou vai pro update e pra trilha.
     const antes: Record<string, unknown> = {};
     const depois: Record<string, unknown> = {};
     for (const [campo, v] of Object.entries(novo)) {
-      const velho = campo === "vp_ativo" ? !!atual[campo] : Number(atual[campo]);
+      const velho = Number(atual[campo]);
       if (velho !== v) { antes[campo] = velho; depois[campo] = v; }
     }
     if (!Object.keys(depois).length) return j({ ok: true, sem_mudanca: true, linha: atual });

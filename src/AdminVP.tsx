@@ -7,7 +7,6 @@ import { supabase } from './lib/supabase'
 type CampoNum = 'juro_interno_aa' | 'entrada_minima_pct' | 'bonus_excedente_pct' | 'gatilho_comissao_pct' | 'prazo_maximo'
 type Cfg = Record<CampoNum, number> & {
   empreendimento: string
-  vp_ativo: boolean
   atualizado_em: string | null
   atualizado_por: string | null
 }
@@ -60,7 +59,6 @@ function normalizarCfg(c: Cfg): Cfg {
     bonus_excedente_pct: Number(c.bonus_excedente_pct),
     gatilho_comissao_pct: Number(c.gatilho_comissao_pct),
     prazo_maximo: Number(c.prazo_maximo),
-    vp_ativo: !!c.vp_ativo,
   }
 }
 
@@ -81,32 +79,20 @@ async function chamar<T>(body: Record<string, unknown>): Promise<T> {
   return data as T
 }
 
-function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <button type="button" role="switch" aria-checked={on} onClick={() => onChange(!on)} className="flex items-center gap-2 text-sm text-gray-300">
-      <span className={`relative w-9 h-5 rounded-full shrink-0 transition-colors ${on ? 'bg-[#fe5009]' : 'bg-[#2a3342]'}`}>
-        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
-      </span>
-      {label}
-    </button>
-  )
-}
-
 function CardConfig({ c, nPrecos, onSalvo }: { c: Cfg; nPrecos: number; onSalvo: (linha: Cfg) => void }) {
   const [v, setV] = useState<Record<CampoNum, string>>(
     () => Object.fromEntries(CAMPOS.map((f) => [f.k, txt(c[f.k])])) as Record<CampoNum, string>,
   )
-  const [ativo, setAtivo] = useState(c.vp_ativo)
   const [salvando, setSalvando] = useState(false)
   const [msg, setMsg] = useState<Aviso | null>(null)
   const mudou = (k: CampoNum) => paraNum(v[k]) !== c[k]
-  const dirty = ativo !== c.vp_ativo || CAMPOS.some((f) => mudou(f.k))
+  const dirty = CAMPOS.some((f) => mudou(f.k))
 
   async function salvar() {
     setSalvando(true)
     setMsg(null)
     try {
-      const body: Record<string, unknown> = { acao: 'salvar_config', empreendimento: c.empreendimento, vp_ativo: ativo }
+      const body: Record<string, unknown> = { acao: 'salvar_config', empreendimento: c.empreendimento }
       for (const f of CAMPOS) body[f.k] = v[f.k]
       const r = await chamar<{ linha: Cfg; trilha_ok?: boolean }>(body)
       onSalvo(normalizarCfg(r.linha))
@@ -140,9 +126,6 @@ function CardConfig({ c, nPrecos, onSalvo }: { c: Cfg; nPrecos: number; onSalvo:
             />
           </div>
         ))}
-        <div className="flex items-end pb-1.5">
-          <Switch on={ativo} onChange={setAtivo} label="VP ligado" />
-        </div>
       </div>
 
       {msg && <p className={`text-xs ${msg.t === 'ok' ? 'text-[#26e0a3]' : 'text-red-400'}`}>{msg.s}</p>}
@@ -328,7 +311,6 @@ export default function AdminVP() {
             <p className={titulo}>Parâmetros por empreendimento</p>
             <div className="bg-[#0b111b] border border-white/[0.07] rounded-xl px-3 py-2.5 text-xs text-gray-400 space-y-1">
               <p>As mudanças valem na <span className="text-gray-200">próxima simulação</span>. Juro interno, entrada de referência e prazo máximo mudam o <span className="text-gray-200">piso de todos os lotes</span> do empreendimento.</p>
-              <p><span className="text-gray-200">VP ligado</span> hoje só faz as simulações do corretor externo entrarem no histórico; as telas do modelo atual não mudam.</p>
             </div>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {dados.config.map((c) => (
