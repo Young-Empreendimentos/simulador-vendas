@@ -258,10 +258,9 @@ function Dropdown({
   )
 }
 
-// Card da simulação VP — termômetro, excedente, bônus.
+// Card da simulação VP — termômetro e bônus. Os números internos (proposta/piso/excedente) NÃO aparecem na tela (decisão Elen 2026-12-08).
 function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: () => void }) {
   const [verReforcos, setVerReforcos] = useState(false)
-  const [verVP, setVerVP] = useState(false)
   const [verTermo, setVerTermo] = useState(true)
   const [shown, setShown] = useState(false)
   useEffect(() => { const id = requestAnimationFrame(() => setShown(true)); return () => cancelAnimationFrame(id) }, [])
@@ -279,16 +278,6 @@ function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: 
         {r.desconto > 0 && (
           <span className="text-[10px] uppercase tracking-wide text-[#004ebf] border border-[#004ebf]/40 rounded px-1.5 py-0.5">Desconto {brl(r.desconto)}</span>
         )}
-        {/* Olhinho discreto: só o consultor sabe que abre os números internos — o cliente não desconfia. */}
-        <button
-          type="button"
-          onClick={() => setVerVP((v) => !v)}
-          aria-label="Detalhes"
-          title="Detalhes"
-          className="ml-auto text-gray-700 hover:text-gray-400 transition-colors"
-        >
-          <Olho aberto={verVP} />
-        </button>
       </div>
 
       {/* Valor negociado = tudo que o cliente paga (lote negociado + ITBI + cartório). O registro entra incluso, financiado na parcela. */}
@@ -356,15 +345,6 @@ function CardSimulacao({ r, onGerarContrato }: { r: Resultado; onGerarContrato: 
           <p className="text-[10px] text-gray-500 mt-0.5">de entrada{resumoRef ? ` · ${resumoRef}` : ' · sem reforços'}</p>
         </div>
       </div>
-
-      {/* Números internos do VP (proposta, piso, excedente) — só aparecem quando o consultor toca no olhinho do topo. */}
-      {verVP && (
-        <div className="grid grid-cols-3 gap-2.5 text-center">
-          <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Proposta</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.proposta)}</span></div>
-          <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Piso</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.piso)}</span></div>
-          <div className="bg-[#131b28] rounded-xl p-3"><p className={lbl}>Excedente</p><span className="block mt-1 text-sm font-semibold text-gray-100 tabular-nums">{brl(vp.excedente)}</span></div>
-        </div>
-      )}
 
       {temReforcos && (
         <div className="bg-[#131b28] rounded-xl">
