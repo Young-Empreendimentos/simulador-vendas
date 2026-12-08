@@ -75,7 +75,6 @@ type VP = {
 type Registro = { itbi: number; itbi_percentual: number; cartorio: number; total: number }
 type Resultado = {
   sucesso: true
-  vp_ativo: boolean
   empreendimento: string
   num_lote: string
   preco_convencional: number

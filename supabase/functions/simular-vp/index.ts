@@ -78,7 +78,7 @@ Deno.serve(async (req: Request) => {
 
   // 1) Config do VP do empreendimento.
   const { data: cfgs, error: errCfg } = await db.from("comercial_vp_config")
-    .select("empreendimento,juro_interno_aa,entrada_minima_pct,bonus_excedente_pct,gatilho_comissao_pct,vp_ativo,prazo_maximo");
+    .select("empreendimento,juro_interno_aa,entrada_minima_pct,bonus_excedente_pct,gatilho_comissao_pct,prazo_maximo");
   if (errCfg) return j({ erro: "BUSCA_CONFIG", mensagem: errCfg.message }, 502);
   const cfg = (cfgs ?? []).find((c) => norm(c.empreendimento) === alvo);
   if (!cfg) return j({ erro: "SEM_CONFIG_VP", mensagem: `Sem configuração de VP para "${empreendimento_input}".` }, 409);
@@ -220,7 +220,6 @@ Deno.serve(async (req: Request) => {
   if (papel === "externo") {
     return j({
       sucesso: true,
-      vp_ativo: !!cfg.vp_ativo,
       avista,
       empreendimento: precoRow.empreendimento,
       num_lote,
@@ -242,7 +241,6 @@ Deno.serve(async (req: Request) => {
   // Interno (consultor): resposta completa, com VP, termômetro, excedente e bônus.
   return j({
     sucesso: true,
-    vp_ativo: !!cfg.vp_ativo,
     empreendimento: precoRow.empreendimento,
     num_lote,
     papel,
