@@ -67,12 +67,16 @@ type Pessoa = {
   docTipo: string; docNumero: string; docOrgao: string; docExpedicao: string;
   email: string; telefone: string;
   endereco: string; bairro: string; cidade: string; uf: string; cep: string;
+  // Data do casamento (só quando estadoCivil = casado) — obrigatória; entra na qualificação.
+  dataCasamento: string;
 }
 const pessoaVazia = (): Pessoa => ({
   nome: '', nacionalidade: '', nascimento: '', estadoCivil: 'solteiro(a)', uniaoEstavel: false,
   profissao: '', cpf: '', docTipo: 'RG', docNumero: '', docOrgao: '', docExpedicao: '',
   email: '', telefone: '', endereco: '', bairro: '', cidade: '', uf: '', cep: '',
+  dataCasamento: '',
 })
+const ehCasado = (ec: string) => semAcento(ec).startsWith('casado')
 const ESTADOS_CIVIS = [
   'solteiro(a)',
   'casado(a) em regime de comunhão parcial de bens',
@@ -115,6 +119,7 @@ function reservaParaPessoa(r: Record<string, unknown>): Partial<Pessoa> {
     endereco: rs(r, 'endereco'), cidade: rs(r, 'cidade'),
   }
   if (ec) patch.estadoCivil = ec
+  if (rs(r, 'data_casamento')) patch.dataCasamento = isoParaBR(rs(r, 'data_casamento'))
   if (rs(r, 'rg_cnh')) { patch.docTipo = 'RG'; patch.docNumero = rs(r, 'rg_cnh') }
   if (rs(r, 'orgao_expedidor')) patch.docOrgao = rs(r, 'orgao_expedidor')
   if (rs(r, 'data_expedicao')) patch.docExpedicao = isoParaBR(rs(r, 'data_expedicao'))
@@ -193,6 +198,11 @@ function problemasPessoa(p: Pessoa, rot: string): string[] {
   if (p.nascimento.trim() && !dataBRValida(p.nascimento)) e.push(`${rot}: nascimento deve ser DD/MM/AAAA.`)
   if (p.docExpedicao.trim() && !dataBRValida(p.docExpedicao)) e.push(`${rot}: data de expedição deve ser DD/MM/AAAA.`)
   if (p.cep.trim() && !cepValido(p.cep)) e.push(`${rot}: CEP deve ter 8 dígitos.`)
+  // Casado → data do casamento obrigatória (vai na qualificação, logo após o regime de bens).
+  if (ehCasado(p.estadoCivil)) {
+    if (!p.dataCasamento.trim()) e.push(`${rot}: informe a data do casamento.`)
+    else if (!dataBRValida(p.dataCasamento)) e.push(`${rot}: data do casamento deve ser DD/MM/AAAA.`)
+  }
   return e
 }
 
@@ -203,7 +213,8 @@ function qualificar(p: Pessoa, temParceiro: boolean): string {
   if (p.nome.trim()) partes.push(p.nome.trim())
   if (p.nacionalidade) partes.push(p.nacionalidade)
   if (p.nascimento) partes.push(`nascido(a) em ${p.nascimento}`)
-  if (ec) partes.push(ec)
+  // Casado: regime de bens + data do casamento ("casado(a) em regime de ... no dia DD/MM/AAAA").
+  if (ec) partes.push(ehCasado(p.estadoCivil) && p.dataCasamento.trim() ? `${ec} no dia ${p.dataCasamento.trim()}` : ec)
   // solteiro(a) sem união estável e sem 2º comprador → declaração (logo após o estado civil)
   if (p.estadoCivil === 'solteiro(a)' && !p.uniaoEstavel && !temParceiro) {
     partes.push('declara para os devidos fins de direito que não convive em união estável com nenhuma pessoa')
@@ -314,6 +325,11 @@ function PessoaCampos({ p, on, tentou }: { p: Pessoa; on: (patch: Partial<Pessoa
           <input type="checkbox" checked={p.uniaoEstavel} onChange={(e) => on({ uniaoEstavel: e.target.checked })} />
           Convive em união estável
         </label>
+      )}
+      {ehCasado(p.estadoCivil) && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div><label className={label}>Data do casamento</label><input className={mark(req(p.dataCasamento) || (!!p.dataCasamento.trim() && !dataBRValida(p.dataCasamento)))} value={p.dataCasamento} onChange={(e) => on({ dataCasamento: e.target.value })} placeholder="10/04/2015" /></div>
+        </div>
       )}
       <div>
         <label className={label}>CPF</label>
